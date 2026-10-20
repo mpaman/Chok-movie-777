@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -250,7 +251,20 @@ func (h *Handler) deleteEpisode(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, httpx.ErrNotFound)
 		return
 	}
+	h.purgeEpisodes(r.Context(), []string{id})
 	httpx.OK(w, map[string]string{"deleted": id})
+}
+
+// purgeEpisodes ลบไฟล์ใน storage ของตอนที่ถูกลบจาก DB แล้ว
+//
+// best-effort: DB คือ source of truth — ลบ object ไม่สำเร็จแค่เหลือ orphan
+// (เปลืองที่แต่ไม่ทำให้เว็บพัง) จึง log ไว้แทนการ fail request
+func (h *Handler) purgeEpisodes(ctx context.Context, ids []string) {
+	for _, id := range ids {
+		if err := h.ingest.PurgeEpisode(ctx, id); err != nil {
+			slog.Warn("ลบไฟล์ของตอนใน storage ไม่สำเร็จ — เหลือ orphan", "episode", id, "err", err)
+		}
+	}
 }
 
 type createSeriesReq struct {
@@ -408,6 +422,19 @@ WHERE id=$2`, *req.Published, seriesID); err != nil {
 
 func (h *Handler) deleteSeries(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
+	// เก็บ id ตอนไว้ก่อน — หลังลบ series ตอนหายตาม ON DELETE CASCADE จะไม่รู้ว่าต้องลบไฟล์ไหน
+	rows, err := h.db.Query(r.Context(),
+		`SELECT e.id::text FROM episodes e JOIN series s ON s.id = e.series_id WHERE s.slug = $1`, slug)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	episodeIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
 	tag, err := h.db.Exec(r.Context(), `DELETE FROM series WHERE slug = $1`, slug)
 	if err != nil {
 		httpx.Fail(w, err)
@@ -417,6 +444,7 @@ func (h *Handler) deleteSeries(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, httpx.ErrNotFound)
 		return
 	}
+	h.purgeEpisodes(r.Context(), episodeIDs)
 	httpx.OK(w, map[string]string{"deleted": slug})
 }
 

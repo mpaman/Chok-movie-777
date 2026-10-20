@@ -16,6 +16,9 @@ import (
 	"github.com/mpaman/aniwaku-backend/internal/platform/storage"
 )
 
+// cleanupTimeout เวลาสูงสุดที่ให้เก็บกวาด object ของ job ที่ล้ม
+const cleanupTimeout = 2 * time.Minute
+
 type Service struct {
 	db      *pgxpool.Pool
 	store   *storage.Client
@@ -151,6 +154,15 @@ func (s *Service) processJob(ctx context.Context, jobDir, name string) (bool, er
 	// object key ใช้ episode_id + kind (ไม่ใช้ slug — เปลี่ยน slug ไม่กระทบไฟล์)
 	hlsPrefix := fmt.Sprintf("hls/%s/%s", episodeID, asset.Kind)
 	manifestKey := hlsPrefix + "/master.m3u8"
+	subsPrefix := fmt.Sprintf("subs/%s/%s", episodeID, asset.Kind)
+
+	// ถ้าล้มหลังเริ่มอัป → เก็บกวาดไฟล์ครึ่ง ๆ (เฉพาะกรณีไม่มี asset เดิมใช้ prefix นี้อยู่)
+	committed := false
+	defer func() {
+		if !committed {
+			s.cleanupFailedUpload(episodeID, manifestKey, hlsPrefix, subsPrefix)
+		}
+	}()
 
 	slog.Info("อัป HLS ขึ้น storage", "job", name, "prefix", hlsPrefix)
 	if err := s.store.UploadDir(ctx, hlsPrefix, outDir); err != nil {
@@ -220,7 +232,51 @@ VALUES ($1, $2, $3, 'vtt', $4, $5)`,
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
+	committed = true
 	return false, nil
+}
+
+// cleanupFailedUpload ลบ object ที่อัปค้างจาก job ที่ล้ม
+//
+// re-ingest ตอนเดิมเขียนทับ prefix เดียวกับ asset ที่ READY อยู่ —
+// ถ้า DB ยังชี้ manifest นี้ ห้ามลบ ไม่งั้นตอนที่เล่นได้อยู่จะพังตาม
+// ใช้ context ใหม่เพราะ ctx ของ job อาจถูก cancel ไปแล้ว (สาเหตุที่ล้ม)
+func (s *Service) cleanupFailedUpload(episodeID, manifestKey string, prefixes ...string) {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+
+	var inUse bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM video_assets WHERE manifest_key = $1)`,
+		manifestKey).Scan(&inUse); err != nil {
+		slog.Warn("เช็ค asset ก่อนเก็บกวาดไม่สำเร็จ — ข้ามการลบ", "episode", episodeID, "err", err)
+		return
+	}
+	if inUse {
+		slog.Warn("ingest ล้มแต่ asset เดิมยังใช้ prefix นี้ — ไม่ลบ (อาจมี segment ปนกัน ควร ingest ใหม่)", "episode", episodeID)
+		return
+	}
+	for _, p := range prefixes {
+		if err := s.store.RemovePrefix(ctx, p); err != nil {
+			slog.Warn("เก็บกวาด object ไม่สำเร็จ", "prefix", p, "err", err)
+		}
+	}
+}
+
+// PurgeEpisode ลบ object ทั้งหมดของตอน (HLS, ซับ, ภาพปก) — เรียกหลังลบตอนออกจาก DB แล้ว
+//
+// ตอน GDRIVE ไม่มี object ใน storage → list ว่าง ไม่มีอะไรเกิดขึ้น
+func (s *Service) PurgeEpisode(ctx context.Context, episodeID string) error {
+	if episodeID == "" {
+		return fmt.Errorf("ปฏิเสธการลบ: episodeID ว่าง")
+	}
+	var errs []error
+	for _, root := range []string{"hls", "subs", "thumbs"} {
+		if err := s.store.RemovePrefix(ctx, root+"/"+episodeID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // uploadThumbnail ดึงเฟรมจากวิดีโอเป็นภาพปก → อัป thumbs/{ep}/poster.jpg → คืน object key

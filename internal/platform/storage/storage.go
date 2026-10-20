@@ -105,6 +105,43 @@ func (c *Client) UploadDir(ctx context.Context, keyPrefix, localDir string) erro
 	})
 }
 
+// RemovePrefix ลบทุก object ใต้ prefix (recursive) — ใช้เก็บกวาดไฟล์ของตอนที่ถูกลบ
+//
+// prefix ต้องไม่ว่าง (ว่าง = ทั้ง bucket) และจะถูกเติม "/" ท้ายเสมอ
+// กัน hls/abc ไปโดน hls/abcdef
+func (c *Client) RemovePrefix(ctx context.Context, prefix string) error {
+	prefix = strings.Trim(prefix, "/")
+	if prefix == "" {
+		return fmt.Errorf("ปฏิเสธการลบ: prefix ว่าง")
+	}
+	prefix += "/"
+
+	objects := c.mc.ListObjects(ctx, c.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true})
+	toRemove := make(chan minio.ObjectInfo)
+	var listErr error
+	go func() {
+		defer close(toRemove)
+		for obj := range objects {
+			if obj.Err != nil {
+				listErr = obj.Err
+				return
+			}
+			toRemove <- obj
+		}
+	}()
+
+	var firstErr error
+	for rmErr := range c.mc.RemoveObjects(ctx, c.bucket, toRemove, minio.RemoveObjectsOptions{}) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("ลบ %q ไม่สำเร็จ: %w", rmErr.ObjectName, rmErr.Err)
+		}
+	}
+	if listErr != nil {
+		return fmt.Errorf("list %q ไม่สำเร็จ: %w", prefix, listErr)
+	}
+	return firstErr
+}
+
 // contentTypeOf เดา content-type จากนามสกุล — HLS/VTT ต้องถูกต้องไม่งั้น player ไม่เล่น
 func contentTypeOf(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
