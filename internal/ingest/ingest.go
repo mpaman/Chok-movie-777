@@ -299,6 +299,19 @@ func (s *Service) uploadThumbnail(ctx context.Context, srcPath, episodeID string
 }
 
 // setThumbnail อัปเดต episodes.thumbnail_key (ใช้บน dup-skip path)
+// ThumbnailFromURL ดึงภาพปกจากวิดีโอที่อยู่บน URL (เช่น Google Drive) โดยไม่ต้องโหลดทั้งไฟล์
+// ffmpeg seek ด้วย HTTP Range — ได้ผลเมื่อ mp4 เป็น faststart (moov อยู่ต้นไฟล์)
+func (s *Service) ThumbnailFromURL(ctx context.Context, episodeID, videoURL string, durationSec int) (string, error) {
+	key, err := s.uploadThumbnail(ctx, videoURL, episodeID, durationSec)
+	if err != nil {
+		return "", err
+	}
+	if err := s.setThumbnail(ctx, episodeID, key); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
 func (s *Service) setThumbnail(ctx context.Context, episodeID, key string) error {
 	_, err := s.db.Exec(ctx,
 		`UPDATE episodes SET thumbnail_key = $1, updated_at = now() WHERE id = $2`,

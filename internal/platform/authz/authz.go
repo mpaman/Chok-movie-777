@@ -169,6 +169,9 @@ func MustUserID(ctx context.Context) (string, error) {
 	return identity.UserID, nil
 }
 
+// HasAtLeast ให้ handler เช็คสิทธิ์ระดับ role เอง (เช่น เจ้าของ "หรือ" MOD ลบคอมเมนต์ได้)
+func (i Identity) HasAtLeast(required Role) bool { return i.hasAtLeast(required) }
+
 func (i Identity) hasAtLeast(required Role) bool {
 	rank := map[Role]int{RoleUser: 1, RoleMod: 2, RoleAdmin: 3}
 	return rank[i.Role] >= rank[required]

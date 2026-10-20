@@ -35,6 +35,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// ต้องมี token ถึงจะเรียกได้
 	mux.Handle("GET /v1/me", h.tokens.Required(http.HandlerFunc(h.me)))
 	mux.Handle("POST /v1/auth/logout-all", h.tokens.Required(http.HandlerFunc(h.logoutAll)))
+
+	h.registerAccount(mux)
 }
 
 type registerRequest struct {

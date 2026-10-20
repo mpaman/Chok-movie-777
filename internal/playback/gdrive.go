@@ -36,6 +36,15 @@ const (
 	driveDownload   = "https://drive.usercontent.google.com/download?export=download&confirm=t&id="
 )
 
+// GDriveDownloadURL คืน URL ดาวน์โหลดตรงของ Drive — ใช้ฝั่ง server เท่านั้น (เช่น ffmpeg ดึงภาพปก)
+// ห้ามส่งให้ browser: ข้าม signed URL ไป
+func GDriveDownloadURL(fileID string) (string, error) {
+	if !driveIDPattern.MatchString(fileID) {
+		return "", fmt.Errorf("drive file id ไม่ถูกต้อง: %q", fileID)
+	}
+	return driveDownload + fileID, nil
+}
+
 func NewGDriveProxy(signer *Signer) *GDriveProxy {
 	// ไม่ตั้ง Timeout รวม — สตรีมยาวเป็นชั่วโมงได้ · ยกเลิกตาม context ของคำขอแทน
 	return &GDriveProxy{signer: signer, client: &http.Client{}, upstream: driveDownload}

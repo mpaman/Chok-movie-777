@@ -80,6 +80,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/series/{slug}/episodes", admin(http.HandlerFunc(h.createEpisode)))
 	mux.Handle("PATCH /v1/admin/episodes/{id}", admin(http.HandlerFunc(h.updateEpisode)))
 	mux.Handle("DELETE /v1/admin/episodes/{id}", admin(http.HandlerFunc(h.deleteEpisode)))
+
+	// ผู้ใช้ + สิทธิ์ + ภาพปกตอน GDRIVE
+	h.registerUsers(mux)
 }
 
 // url ประกอบ object key เป็น URL เต็ม (เหมือน catalog.url) — http(s) ส่งผ่าน, ว่าง=คืน ""

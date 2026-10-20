@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/mpaman/aniwaku-backend/internal/admin"
+	"github.com/mpaman/aniwaku-backend/internal/billing"
 	"github.com/mpaman/aniwaku-backend/internal/catalog"
+	"github.com/mpaman/aniwaku-backend/internal/community"
 	"github.com/mpaman/aniwaku-backend/internal/identity"
 	"github.com/mpaman/aniwaku-backend/internal/ingest"
 	"github.com/mpaman/aniwaku-backend/internal/platform/authz"
@@ -97,6 +99,18 @@ func run() error {
 		identity.NewService(identity.NewRepo(db), tokens, cfg.RefreshTokenTTL),
 		tokens,
 	).Register(mux)
+
+	community.NewHandler(community.NewService(community.NewRepo(db)), tokens).Register(mux)
+
+	billingProvider, err := newBillingProvider(cfg.IsProduction())
+	if err != nil {
+		return err
+	}
+	billing.NewHandler(billing.NewService(billing.NewRepo(db), billingProvider, billing.Config{
+		PublicKey:     os.Getenv("OMISE_PUBLIC_KEY"),
+		WebhookSecret: os.Getenv("OMISE_WEBHOOK_SECRET"),
+		ReturnURL:     getEnv("BILLING_RETURN_URL", "http://localhost:5199/billing/return"),
+	}), tokens).Register(mux)
 
 	progressSvc := progress.NewService(progress.NewRepo(db), cdnBase)
 	progress.NewHandler(progressSvc, tokens).Register(mux)
@@ -201,6 +215,23 @@ func run() error {
 	}
 	slog.Info("ปิด server เรียบร้อย")
 	return nil
+}
+
+// newBillingProvider — มี OMISE_SECRET_KEY = Omise จริง (test/live ตาม key) · ไม่มี = mock (dev เท่านั้น)
+// production ห้ามตกไปใช้ mock: ใครกดซื้อก็ได้สิทธิ์ฟรีทันที
+func newBillingProvider(isProd bool) (billing.Provider, error) {
+	key := os.Getenv("OMISE_SECRET_KEY")
+	if key != "" {
+		if isProd && os.Getenv("OMISE_WEBHOOK_SECRET") == "" {
+			slog.Warn("ไม่ได้ตั้ง OMISE_WEBHOOK_SECRET — webhook ไม่ถูกตรวจลายเซ็น (ยังดึง charge ยืนยันทุกครั้ง)")
+		}
+		return billing.NewOmise(key), nil
+	}
+	if isProd {
+		return nil, errors.New("production ต้องตั้ง OMISE_SECRET_KEY")
+	}
+	slog.Warn("ไม่ได้ตั้ง OMISE_SECRET_KEY — ใช้ระบบจ่ายเงินจำลอง (mock) จ่ายผ่านทันทีไม่ตัดเงินจริง")
+	return billing.NewMock(), nil
 }
 
 func getEnv(key, fallback string) string {
