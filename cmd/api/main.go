@@ -13,17 +13,24 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/mpaman/aniwaku-backend/internal/admin"
 	"github.com/mpaman/aniwaku-backend/internal/catalog"
 	"github.com/mpaman/aniwaku-backend/internal/identity"
+	"github.com/mpaman/aniwaku-backend/internal/ingest"
 	"github.com/mpaman/aniwaku-backend/internal/platform/authz"
 	"github.com/mpaman/aniwaku-backend/internal/platform/config"
 	"github.com/mpaman/aniwaku-backend/internal/platform/httpx"
 	"github.com/mpaman/aniwaku-backend/internal/platform/postgres"
+	"github.com/mpaman/aniwaku-backend/internal/platform/storage"
 	"github.com/mpaman/aniwaku-backend/internal/playback"
 	"github.com/mpaman/aniwaku-backend/internal/progress"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func main() {
@@ -49,6 +56,14 @@ func run() error {
 		return err
 	}
 	defer db.Close()
+
+	// dev เท่านั้น: upsert บัญชี admin จาก config ให้อัตโนมัติ (ไม่ต้อง register มือ)
+	// ห้ามทำใน production เด็ดขาด — บัญชี admin ที่รหัสเดาได้ = ใครก็ยึดระบบได้
+	if !cfg.IsProduction() {
+		bootstrapDevAdmin(ctx, db,
+			getEnv("DEV_ADMIN_EMAIL", "admin@aniwaku.local"),
+			getEnv("DEV_ADMIN_PASSWORD", "admin12345"))
+	}
 
 	mux := http.NewServeMux()
 
@@ -102,6 +117,13 @@ func run() error {
 		slog.Warn("ไม่ได้ตั้ง VIDEO_BASE_URL หรือ CDN_BASE_URL — signed URL จะไม่มีโดเมน")
 	}
 
+	// GDRIVE: เล่น mp4 จาก Drive ผ่าน proxy ของ API เอง — browser ต้องเข้าถึง API นี้ได้ตรงๆ
+	// (LAN: ตั้ง STREAM_BASE_URL=http://<ip เครื่อง>:8080) · ลิงก์อายุ 6 ชม. เพราะ <video> ใช้ URL เดิม
+	// ยิง Range ต่อไปเรื่อยๆ ตลอดเรื่อง ถ้าหมดกลางเรื่อง seek จะพัง
+	streamSigner := playback.NewSigner(videoSecret,
+		strings.TrimRight(getEnv("STREAM_BASE_URL", "http://localhost:8080"), "/")+"/v1/stream", 6*time.Hour)
+	playback.NewGDriveProxy(streamSigner).Register(mux)
+
 	playback.NewHandler(
 		playback.NewService(
 			playback.NewRepo(db),
@@ -110,9 +132,32 @@ func run() error {
 			progressSvc,
 			// ว่าง = ใครล็อกอินก็ดูได้ · ใส่ "WATCH_HD" เมื่อเปิดระบบสมาชิกแบบเสียเงิน (Phase 4)
 			os.Getenv("PLAYBACK_REQUIRED_FEATURE"),
-		),
+		).WithStreamSigner(streamSigner),
 		tokens,
 	).Register(mux)
+
+	// admin: นำเข้าวิดีโอผ่านเว็บ (upload → drop → ingest async)
+	store, err := storage.New(
+		getEnv("STORAGE_ENDPOINT", "localhost:59000"),
+		getEnv("STORAGE_ACCESS_KEY", "aniwaku"),
+		getEnv("STORAGE_SECRET_KEY", "aniwaku_dev_minio"),
+		getEnv("STORAGE_BUCKET", "aniwaku-media"),
+		os.Getenv("STORAGE_USE_SSL") == "true",
+	)
+	if err != nil {
+		return err
+	}
+	if err := store.EnsureBucket(ctx); err != nil {
+		return err
+	}
+	if !cfg.IsProduction() {
+		if err := store.MakePublicRead(ctx); err != nil {
+			return err
+		}
+	}
+	dropDir := getEnv("INGEST_DROP_DIR", `D:\aniwaku-drop`)
+	ingestSvc := ingest.NewService(db, store, dropDir)
+	admin.NewHandler(ingestSvc, dropDir, tokens, db, cdnBase).Register(mux)
 
 	handler := httpx.Chain(mux,
 		httpx.Recover,
@@ -156,4 +201,31 @@ func run() error {
 	}
 	slog.Info("ปิด server เรียบร้อย")
 	return nil
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// bootstrapDevAdmin สร้าง/อัปเดตบัญชี admin สำหรับ dev (idempotent)
+// ล้มเหลวก็แค่ warn ไม่ทำให้ server ไม่ start
+func bootstrapDevAdmin(ctx context.Context, db *pgxpool.Pool, email, password string) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	if err != nil {
+		slog.Warn("hash รหัส dev admin ไม่สำเร็จ", "err", err)
+		return
+	}
+	_, err = db.Exec(ctx, `
+INSERT INTO users (email, password_hash, display_name, role, email_verified_at)
+VALUES ($1, $2, 'Dev Admin', 'ADMIN', now())
+ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = 'ADMIN', updated_at = now()`,
+		email, string(hash))
+	if err != nil {
+		slog.Warn("สร้าง dev admin ไม่สำเร็จ", "err", err)
+		return
+	}
+	slog.Info("dev admin พร้อมใช้ (dev เท่านั้น)", "email", email)
 }

@@ -1,0 +1,37 @@
+# ANIWAKU Go API + ffmpeg — image สำหรับ "อัปหนังผ่านเว็บ" (/admin/import)
+#
+# ต่างจาก Dockerfile หลัก (distroless เบา ไม่มี ffmpeg):
+#   ตัวนี้มี ffmpeg/ffprobe → transcode HLS ได้ในตัว API เอง
+#   ใช้เมื่ออยากให้ ADMIN อัปวิดีโอผ่านหน้าเว็บบน Cloud Run ได้จริง
+#   (ถ้า ingest จากเครื่องอยู่แล้ว ไม่ต้องใช้ image นี้ — ใช้ Dockerfile หลักที่เบากว่า)
+#
+# ⚠️ ต้อง deploy พร้อม flag: --no-cpu-throttling --memory 2Gi
+#    และตั้ง INGEST_DROP_DIR=/tmp/aniwaku-drop (ดู docs/deploy-free.md ตัวเลือก B)
+#
+# build:  docker build -f Dockerfile.ffmpeg -t aniwaku-api-ffmpeg .
+
+# ── build stage ──
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-w -s" -o /out/api ./cmd/api
+
+# ── runtime stage: debian slim + ffmpeg ──
+FROM debian:bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+# รันแบบ nonroot + เตรียม drop dir ที่เขียนได้ (Cloud Run มี /tmp เป็น tmpfs อยู่ใน RAM)
+RUN useradd -u 10001 -m appuser \
+  && mkdir -p /tmp/aniwaku-drop \
+  && chown appuser:appuser /tmp/aniwaku-drop
+USER appuser
+
+WORKDIR /app
+COPY --from=build /out/api /app/api
+
+EXPOSE 8080
+ENTRYPOINT ["/app/api"]

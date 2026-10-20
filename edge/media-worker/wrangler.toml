@@ -1,0 +1,27 @@
+# ANIWAKU media edge — Cloudflare Worker หน้า R2 (Phase 3.5)
+#
+# deploy:
+#   cd edge/media-worker
+#   npm i -g wrangler            # ครั้งเดียว
+#   wrangler r2 bucket create aniwaku-media          # ถ้ายังไม่มี
+#   wrangler secret put VIDEO_SIGNING_SECRET         # วางค่าเดียวกับฝั่ง Go
+#   wrangler deploy
+#
+# หลัง deploy จะได้ URL เช่น https://aniwaku-media.<subdomain>.workers.dev
+# → เอาไปตั้งเป็น VIDEO_BASE_URL ของ Go API (Cloud Run) และ INGEST ฝั่ง ingest
+
+name = "aniwaku-media"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# ผูก R2 bucket เข้ากับ binding ชื่อ MEDIA (โค้ดเรียก env.MEDIA)
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "aniwaku-media"
+
+[vars]
+# origin ของ frontend ที่อนุญาตให้ยิงข้าม (crossOrigin=anonymous) — แก้เป็นโดเมนจริงตอน deploy
+# "*" ใช้ได้เพราะไม่ได้ส่ง credential/cookie (player ใช้ signed URL ไม่ใช้ cookie)
+ALLOWED_ORIGIN = "*"
+
+# VIDEO_SIGNING_SECRET ตั้งผ่าน `wrangler secret put` ไม่เก็บในไฟล์นี้ (เป็นความลับ)

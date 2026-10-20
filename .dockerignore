@@ -1,0 +1,12 @@
+# ไม่ต้องส่งเข้า build context (เร็วขึ้น + ไม่หลุด secret)
+.env
+.env.*
+bin/
+dist/
+edge/
+docs/
+*.md
+docker-compose.yml
+db/seeds/
+scripts/
+.git/

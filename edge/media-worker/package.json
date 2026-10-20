@@ -1,0 +1,15 @@
+{
+  "name": "aniwaku-media-worker",
+  "version": "1.0.0",
+  "description": "ANIWAKU media edge — verify signed URL + serve HLS from R2 (Phase 3.5)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "dry-run": "wrangler deploy --dry-run --outdir=dist"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  }
+}

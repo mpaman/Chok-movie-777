@@ -7,7 +7,8 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('help', 'deps', 'up', 'down', 'migrate-up', 'migrate-down', 'migrate-status',
-                 'seed', 'gen-seed', 'run', 'build', 'test', 'test-race', 'fmt', 'vet', 'check')]
+                 'seed', 'gen-seed', 'run', 'build', 'test', 'test-race', 'fmt', 'vet', 'check',
+                 'ingest')]
     [string]$Task = 'help'
 )
 
@@ -15,6 +16,14 @@ param(
 # ซึ่ง PowerShell 5.1 จะตีเป็น error ทั้งที่คำสั่งสำเร็จ (NativeCommandError)
 $ErrorActionPreference = 'Continue'
 Set-Location $PSScriptRoot
+
+# บังคับ console output เป็น UTF-8 ไม่งั้นข้อความไทยที่ script/go/python พิมพ์ออกมา
+# กลายเป็น ??? (codepage เริ่มต้นของ console เป็น OEM 437/874 ไม่ใช่ UTF-8)
+try {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+    $env:PYTHONUTF8 = '1'   # ให้ python (goose/scripts) พิมพ์ไทยเป็น UTF-8 ด้วย
+} catch {}
 
 # Postgres ใน compose ใช้ host port 55432 เพราะเครื่อง dev อาจมี PostgreSQL ติดตั้งไว้แล้วที่ 5432
 $DbUrl = 'postgres://aniwaku:aniwaku_dev@localhost:55432/aniwaku?sslmode=disable'
@@ -27,9 +36,12 @@ foreach ($p in @($goBin, $userGoBin)) {
 }
 
 function Invoke-Psql([string]$file) {
-    # ส่งไฟล์เข้า psql ในคอนเทนเนอร์ผ่าน stdin
-    Get-Content $file -Raw -Encoding UTF8 |
-        docker compose exec -T postgres psql -U aniwaku -d aniwaku -v ON_ERROR_STOP=1
+    # ก๊อปไฟล์เข้า container แล้ว psql -f — ไม่ส่งผ่าน stdin pipe ของ PowerShell
+    # (pipe จะ re-encode ตาม console codepage ทำให้ภาษาไทยกลายเป็น ??? ตอน seed)
+    # docker cp ก๊อปเป็น bytes ตรงๆ ไฟล์เป็น UTF-8 อยู่แล้ว psql อ่านถูกต้อง
+    $name = Split-Path $file -Leaf
+    docker compose cp $file "postgres:/tmp/$name"
+    docker compose exec -T postgres psql -U aniwaku -d aniwaku -v ON_ERROR_STOP=1 -f "/tmp/$name"
 }
 
 switch ($Task) {
@@ -45,6 +57,7 @@ switch ($Task) {
   seed           โหลดข้อมูลตัวอย่าง 24 เรื่อง (dev เท่านั้น)
   gen-seed       regenerate dev_seed.sql จาก scripts/gen_seed.ts
   run            รัน API ที่ :8080
+  ingest         อ่าน drop job -> transcode HLS -> อัป MinIO -> บันทึก DB (ต้องมี ffmpeg)
   build          build เป็น bin/api.exe
   test           รัน test พร้อม coverage (-race ต้องมี gcc → ใช้ test-race บน CI)
   check          fmt + vet + build + test
@@ -70,6 +83,7 @@ switch ($Task) {
     'seed'           { Invoke-Psql 'db/seeds/dev_seed.sql' }
     'gen-seed'       { node --experimental-strip-types scripts/gen_seed.ts | Out-File -FilePath 'db/seeds/dev_seed.sql' -Encoding utf8 }
     'run'            { go run ./cmd/api }
+    'ingest'         { go run ./cmd/ingest }
     'build'          { go build -o bin/api.exe ./cmd/api }
     'test'           { go test ./... -cover }
     # -race ต้องมี gcc (CGO) — เครื่อง dev นี้ไม่มี ใช้บน CI ที่ติดตั้ง toolchain ไว้

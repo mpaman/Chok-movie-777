@@ -3,3 +3,8 @@
 /bin/
 /tmp/
 .DS_Store
+
+# Cloudflare media worker
+edge/media-worker/.wrangler/
+edge/media-worker/dist/
+edge/media-worker/node_modules/

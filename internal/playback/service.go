@@ -29,6 +29,7 @@ type Source struct {
 	AssetID       string          `json:"assetId"`
 	Kind          string          `json:"kind"`  // SUB | DUB_TH | DUB_EN
 	Label         string          `json:"label"` // ข้อความที่แสดงบนปุ่ม
+	Type          string          `json:"type"`  // hls | mp4 — player เลือกวิธีเล่นจากค่านี้
 	ManifestURL   string          `json:"manifestUrl"`
 	DRMLicenseURL string          `json:"drmLicenseUrl,omitempty"`
 	DurationSec   int             `json:"durationSec"`
@@ -53,6 +54,8 @@ type ProgressReader interface {
 type Service struct {
 	repo     *Repo
 	signer   *Signer
+	// เซ็น URL ของ proxy /v1/stream (GDRIVE) — base คนละตัวกับ CDN แต่ secret เดียวกัน
+	streamSigner *Signer
 	progress ProgressReader
 	// feature ที่ต้องมีถึงจะดูได้ — ว่าง = เปิดให้ทุกคนที่ล็อกอิน
 	requiredFeature string
@@ -60,6 +63,12 @@ type Service struct {
 
 func NewService(repo *Repo, signer *Signer, progress ProgressReader, requiredFeature string) *Service {
 	return &Service{repo: repo, signer: signer, progress: progress, requiredFeature: requiredFeature}
+}
+
+// WithStreamSigner เปิดการเล่น asset provider=GDRIVE ผ่าน Go proxy
+func (s *Service) WithStreamSigner(signer *Signer) *Service {
+	s.streamSigner = signer
+	return s
 }
 
 var kindLabel = map[string]string{
@@ -113,6 +122,14 @@ func (s *Service) Ticket(ctx context.Context, userID, episodeID string) (Ticket,
 
 	for _, a := range assets {
 		manifestURL, exp := s.resolve(a.ManifestKey, now)
+		srcType := "hls"
+		if a.Provider == "GDRIVE" {
+			if s.streamSigner == nil {
+				continue // ไม่ได้เปิด proxy — ข้าม source นี้ดีกว่าส่ง URL ที่เล่นไม่ได้
+			}
+			manifestURL, exp = s.streamSigner.Sign(a.ManifestKey, now)
+			srcType = "mp4"
+		}
 		if exp.Before(expiresAt) {
 			expiresAt = exp
 		}
@@ -126,6 +143,7 @@ func (s *Service) Ticket(ctx context.Context, userID, episodeID string) (Ticket,
 			AssetID:     a.ID,
 			Kind:        a.Kind,
 			Label:       labelOf(a.Kind),
+			Type:        srcType,
 			ManifestURL: manifestURL,
 			DurationSec: a.DurationSec,
 			Renditions:  parseRenditions(a.Renditions),
